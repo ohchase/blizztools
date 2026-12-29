@@ -87,6 +87,10 @@ impl Product {
 struct Cli {
     #[command(subcommand)]
     command: Commands,
+    /// Folder where downloaded manifests are kept between runs, a folder named blizztools in the
+    /// system's temporary folder when not given
+    #[arg(long, global = true)]
+    cache_dir: Option<std::path::PathBuf>,
 }
 
 /// Available cli commands
@@ -135,12 +139,15 @@ struct DownloadArgs {
 async fn main() -> anyhow::Result<()> {
     tracing_subscriber::fmt().without_time().compact().init();
     let cli = Cli::parse();
+    let cache_dir = cli
+        .cache_dir
+        .unwrap_or_else(|| std::env::temp_dir().join("blizztools"));
 
     match cli.command {
         Commands::Version(args) => versions_command(args).await?,
         Commands::Cdn(args) => cdn_command(args).await?,
-        Commands::InstallManifest(args) => install_manifest_command(args).await?,
-        Commands::Download(args) => download_command(args).await?,
+        Commands::InstallManifest(args) => install_manifest_command(args, &cache_dir).await?,
+        Commands::Download(args) => download_command(args, &cache_dir).await?,
     }
     Ok(())
 }
@@ -170,7 +177,7 @@ async fn versions_command(args: VersionArgs) -> anyhow::Result<()> {
     Ok(())
 }
 
-async fn install_manifest_command(args: ManifestArgs) -> anyhow::Result<()> {
+async fn install_manifest_command(args: ManifestArgs, cache_dir: &Path) -> anyhow::Result<()> {
     let url = format!(
         "http://us.patch.battle.net:1119/{}",
         &args.product.cdn_path()
@@ -211,7 +218,7 @@ async fn install_manifest_command(args: ManifestArgs) -> anyhow::Result<()> {
     tracing::debug!("{build_config:#?}");
 
     let install_config_hash = build_config.install.1;
-    let table_data = download_by_ekey(&selected_cdn, &install_config_hash).await?;
+    let table_data = download_manifest(&selected_cdn, &install_config_hash, cache_dir).await?;
     let install_manifest = InstallManifest::read(&mut Cursor::new(table_data))?;
 
     install_manifest
@@ -222,7 +229,7 @@ async fn install_manifest_command(args: ManifestArgs) -> anyhow::Result<()> {
     Ok(())
 }
 
-async fn download_command(args: DownloadArgs) -> anyhow::Result<()> {
+async fn download_command(args: DownloadArgs, cache_dir: &Path) -> anyhow::Result<()> {
     let url = format!(
         "http://us.patch.battle.net:1119/{}",
         &args.product.cdn_path()
@@ -272,7 +279,7 @@ async fn download_command(args: DownloadArgs) -> anyhow::Result<()> {
     tracing::debug!("{build_config:#?}");
 
     let encoding_config_hash = build_config.encoding.1;
-    let table_data = download_by_ekey(&selected_cdn, &encoding_config_hash).await?;
+    let table_data = download_manifest(&selected_cdn, &encoding_config_hash, cache_dir).await?;
     let encoding_table: EncodingManifest = EncodingManifest::read(&mut Cursor::new(table_data))?;
 
     tracing::debug!("beginning download of content key: {:?}", args.content_key);
@@ -316,6 +323,29 @@ async fn download_by_ekey(selected_cdn: &str, e_key: &Md5Hash) -> anyhow::Result
         "successfully read client executable and decompressed to {} bytes",
         table_data.len()
     );
+    Ok(table_data)
+}
+
+/// Downloads a manifest by its encoding key, or reads the copy an earlier run kept in `cache_dir`.
+/// An encoding key is the hash of the file as the cdn stores it, so one key always gives the same
+/// manifest and a kept copy never goes out of date. The copy is kept decompressed.
+async fn download_manifest(
+    selected_cdn: &str,
+    e_key: &Md5Hash,
+    cache_dir: &Path,
+) -> anyhow::Result<Vec<u8>> {
+    let cached = cache_dir.join(e_key.as_str());
+    if let Ok(table_data) = std::fs::read(&cached) {
+        tracing::debug!("read {cached:?} from the cache");
+        return Ok(table_data);
+    }
+
+    let table_data = download_by_ekey(selected_cdn, e_key).await?;
+    std::fs::create_dir_all(cache_dir)?;
+    // written under another name first, so an interrupted run leaves no half file under the key
+    let partial = cached.with_extension("partial");
+    std::fs::write(&partial, &table_data)?;
+    std::fs::rename(&partial, &cached)?;
     Ok(table_data)
 }
 
