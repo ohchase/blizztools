@@ -4,9 +4,8 @@
 > The CDN is Blizzard's property, I have no association.
 > Be respectful to their property when using this application and do not abuse
 
->[!WARNING]
-> The application currently redownload's the install and encoding manifest for every individual download. This is very inefficient, please do not download many files through cli to be respectful to blizzard's cdn; just target the client binary for instance if that achieves your use case.
-> Pull requests open if anybody wants to cache the install and encoding manifest.
+>[!NOTE]
+> The install and encoding manifests are kept between runs, so they are downloaded once per build. They go in a `blizztools` folder in the system's temporary folder, or in the folder given with `--cache-dir`. Every file you ask for is still its own request, so please do not download many files through cli; just target the client binary for instance if that achieves your use case.
 
 Allows you to interact with blizzard cdn through cli.
 
